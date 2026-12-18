@@ -16,8 +16,17 @@ Application web installable (PWA) de gestion des stocks de produits de santé, a
 - Onglet **Produits** : cochez les intrants du catalogue présents en stock, puis renseignez stock disponible, péremption et stock de sécurité.
 - Onglet **Besoins** : fiche de zone sanitaire (N°, Intrant, Stock dispo., Péremption, Besoin exprimé) à imprimer, enregistrer en PDF ou exporter en CSV.
 
-## Point de disponibilité (inventaire)
-Onglet **Inventaire** (gestionnaire) : téléchargez le modèle (tous les intrants du catalogue), remplissez `Stock dispo.` et `Péremption`, puis importez le fichier (CSV ou Excel). Les quantités remplacent le stock des intrants du fichier ; l'option « mettre à zéro » vide ceux qui sont absents. Chaque import est enregistré comme « Ajustement inventaire » et ne compte pas comme consommation.
+## Inventaire = stock actuel
+Onglet **Inventaire** (gestionnaire) : téléchargez le modèle Excel (`N°, Intrant, N° de lot, Stock dispo., Péremption, Besoin exprimé`), remplissez-le (un produit avec plusieurs lots = plusieurs lignes), puis importez-le (CSV ou Excel).
+- Le fichier **devient le stock actuel**, lot par lot. Un intrant à 0 reste affiché (rupture) ; un intrant **absent du fichier est retiré de la plateforme** (catalogue, stock, mouvements). Une quantité vide compte pour 0.
+- Le **besoin exprimé** du fichier est repris tel quel dans Besoins et dans l'expression de besoin ; vide, il est calculé.
+- Chaque import est enregistré comme « Ajustement inventaire » (pas de consommation) et noté dans le `Journal`.
+- Le **gestionnaire principal** peut **tout remettre à zéro** (mouvements, quantités, besoins, numérotation des courriers), après avoir tapé « REMISE A ZERO ».
+
+## Sorties et bordereau d'envoi
+- Une sortie reçoit un **n° de courrier** automatique (modifiable), selon le modèle réglé par le gestionnaire principal dans l'onglet Utilisateurs (`{N}` numéro d'ordre annuel, `{NNN}` sur 3 chiffres, `{AAAA}` année). Modèle par défaut : `{N}/{AAAA}/MS/DDS-ZOU//ZS-DAA/CAR/SA`.
+- À l'enregistrement, **Imprimer le bordereau de livraison** produit le bordereau d'envoi de la Direction départementale de la santé du Zou (désignation, quantité, observation = lot et péremption). Il reste réimprimable depuis l'Historique.
+- L'export du stock se fait en **Excel** (une ligne par lot).
 
 ## Import d'un bordereau
 Onglet **Importer bordereau** (gestionnaire) : choisissez « reçu » (entrée) ou « livré » (sortie), téléchargez le canevas ou prenez un bordereau existant (CSV ou Excel avec Désignation et Quantité, et si présents Lot, Péremption, Date, Source). Les désignations sont associées au catalogue (forme, dosage, conditionnement et stock actuel affichés) et corrigeables avant l'enregistrement. Pour un bordereau reçu, la source est conservée et visible sur chaque lot dans l'onglet Stock.

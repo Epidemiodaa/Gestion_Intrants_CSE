@@ -3,8 +3,8 @@
  * Coller dans Extensions > Apps Script, puis Déployer > Gérer les déploiements > Modifier > Nouvelle version.
  * Alertes par e-mail : exécuter une fois installerAlerteQuotidienne().
  */
-var VERSION = 16; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
-var P = ['id', 'nom', 'unite', 'stock_depart', 'stock_securite', 'peremption_depart', 'catalogue_id'];
+var VERSION = 17; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
+var P = ['id', 'nom', 'unite', 'stock_depart', 'stock_securite', 'peremption_depart', 'catalogue_id', 'besoin'];
 var C = ['id', 'nom', 'forme', 'dosage', 'conditionnement'];
 var M = ['bordereau_id', 'type', 'date', 'ref', 'type_destination', 'partenaire', 'produit_id', 'qte', 'lot', 'peremption', 'utilisateur', 'receptionnaire', 'autres_signataires'];
 var U = ['id', 'nom', 'login', 'mot_de_passe', 'role', 'actif', 'email'];
@@ -22,6 +22,26 @@ function rows(name, head) { return sh(name, head).getDataRange().getValues().sli
 function fd(v) { return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(v || ''); }
 function withLock(fn) { var l = LockService.getScriptLock(); l.waitLock(20000); try { return fn(); } finally { l.releaseLock(); } }
 function today() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+var LAST = '';
+var SET_DEF = { tpl: '{N}/{AAAA}/MS/DDS-ZOU//ZS-DAA/CAR/SA', ville: 'Djidja', gest: 'BEHANZIN Clémentine', resp: 'SOSSOUHOUNTO Silas' };
+function settings() {
+  var o = {}; try { o = JSON.parse(PropertiesService.getScriptProperties().getProperty('settings') || '{}'); } catch (e) {}
+  return { tpl: o.tpl || SET_DEF.tpl, ville: o.ville || SET_DEF.ville, gest: o.gest || SET_DEF.gest, resp: o.resp || SET_DEF.resp };
+}
+function saveSettings(b, u) {
+  if (u.id !== mainManagerId()) throw new Error('Réservé au gestionnaire principal.');
+  var tpl = String(b.tpl || '').trim();
+  if (tpl.indexOf('{N}') < 0 && tpl.indexOf('{NNN}') < 0) throw new Error('Le modèle du n° de courrier doit contenir {N} (numéro d\'ordre).');
+  PropertiesService.getScriptProperties().setProperty('settings', JSON.stringify({ tpl: tpl, ville: String(b.ville || '').trim(), gest: String(b.gest || '').trim(), resp: String(b.resp || '').trim() }));
+  logAction(u, 'Réglages du bordereau', tpl);
+}
+function courrierFmt(n, y) { return settings().tpl.replace(/\{NNN\}/g, ('000' + n).slice(-3)).replace(/\{N\}/g, n).replace(/\{AAAA\}/g, y); }
+function courrierNext(d) { var y = String(d || today()).slice(0, 4), n = (+PropertiesService.getScriptProperties().getProperty('courSeq_' + y) || 0) + 1; return courrierFmt(n, y); }
+function courrierTake(d) {
+  var y = String(d || today()).slice(0, 4), pr = PropertiesService.getScriptProperties(), n = (+pr.getProperty('courSeq_' + y) || 0) + 1;
+  pr.setProperty('courSeq_' + y, String(n)); return courrierFmt(n, y);
+}
 
 /* ---------- Utilisateurs ---------- */
 function hash(pw, salt) { return salt + ':' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + pw)); }
@@ -108,7 +128,7 @@ function floorSecu(peak, cmm) {
 function getProducts(moves) {
   var t = today(), st = moveStats(moves);
   return rows('Produits', P).map(function (r) {
-    var p = { id: String(r[0]), name: r[1], unit: r[2], initial: +r[3] || 0, secu: +r[4] || 0, expInit: fd(r[5]), cid: String(r[6] || '') };
+    var p = { id: String(r[0]), name: r[1], unit: r[2], initial: +r[3] || 0, secu: +r[4] || 0, expInit: fd(r[5]), cid: String(r[6] || ''), besoin: (r[7] === '' || r[7] === undefined || r[7] === null || isNaN(+r[7])) ? null : +r[7] };
     p.lots = lotsOf(p, moves);
     p.stock = 0; p.usable = 0;
     p.lots.forEach(function (l) { p.stock += l.qty; if (!l.exp || l.exp >= t) p.usable += l.qty; });
@@ -124,7 +144,7 @@ function getProducts(moves) {
 }
 function getData(u) {
   var moves = groupMoves();
-  var d = { version: VERSION, me: { id: u.id, name: u.name, role: u.role, main: u.role === 'gestionnaire' && u.id === mainManagerId() }, products: getProducts(moves), catalogue: catalogue(), moves: moves.reverse() };
+  var d = { version: VERSION, me: { id: u.id, name: u.name, role: u.role, main: u.role === 'gestionnaire' && u.id === mainManagerId() }, products: getProducts(moves), catalogue: catalogue(), moves: moves.reverse(), settings: settings(), courrierNext: courrierNext() };
   if (u.role === 'gestionnaire') d.users = users().map(function (x) { return { id: x.id, name: x.name, login: x.login, role: x.role, actif: x.actif, email: x.email, main: x.id === mainManagerId() }; });
   if (u.role === 'gestionnaire') {
     d.sheets = listSheets();
@@ -155,7 +175,7 @@ function saveMove(m, u) {
   if (m.type !== 'in' && m.type !== 'out') throw new Error('Type de bordereau invalide.');
   if (m.dest === 'Ajustement inventaire') throw new Error('Destination réservée aux corrections du gestionnaire.');
   if (m.type === 'out' && !String(m.recep || '').trim()) throw new Error('Le réceptionnaire du bordereau est obligatoire.');
-  var moves = groupMoves(), prods = getProducts(moves), t = today(), out = [];
+  var moves = groupMoves(), prods = getProducts(moves), t = today(), out = [], ref = String(m.ref || '').trim();
   m.lines.forEach(function (l) {
     var p = prods.filter(function (x) { return x.id === l.pid; })[0];
     if (!p || !(+l.qty > 0)) throw new Error('Ligne invalide.');
@@ -168,8 +188,10 @@ function saveMove(m, u) {
     });
     if (need > 0) throw new Error('Stock utilisable insuffisant pour ' + p.name + ' (disponible : ' + p.usable + ').');
   });
+  if (m.type === 'out' && (!ref || ref === courrierNext(m.date))) ref = courrierTake(m.date); // n° de courrier attribué automatiquement
   var id = Utilities.getUuid(), s = sh('Mouvements', M);
-  var data = out.map(function (l) { return [id, m.type, m.date, m.ref || '', m.dest || '', m.party || '', l.pid, l.qty, l.lot, l.exp, u.name, m.type === 'out' ? String(m.recep).trim() : '', m.signers || '']; });
+  LAST = id;
+  var data = out.map(function (l) { return [id, m.type, m.date, ref, m.dest || '', m.party || '', l.pid, l.qty, l.lot, l.exp, u.name, m.type === 'out' ? String(m.recep).trim() : '', m.signers || '']; });
   var start = s.getLastRow() + 1;
   s.getRange(start, 3, data.length, 1).setNumberFormat('@');
   s.getRange(start, 10, data.length, 1).setNumberFormat('@');
@@ -393,58 +415,97 @@ function appendMove(type, ref, lines, u, party) {
   s.getRange(start, 10, data.length, 1).setNumberFormat('@');
   s.getRange(start, 1, data.length, M.length).setValues(data);
 }
-function importInventory(b, u) {
-  var cat = catalogue(), prods = getProducts(groupMoves()), t = today(), ref = 'INVENTAIRE ' + t;
-  var pByC = {}, ps = sh('Produits', P), outs = [], ins = [], seen = {}, nUp = 0, nNew = 0, nZero = 0, unk = [];
-  prods.forEach(function (p) { pByC[p.cid] = p; });
-  function lotName(l) { return l.lot === 'Sans lot' ? '' : l.lot; }
-  function adjust(p, q, exp) { // fixe le stock du produit à q (si exp : un seul lot avec cette péremption)
-    var d;
-    if (exp) {
-      if (p.lots.length === 1 && p.lots[0].qty === q && p.lots[0].exp === exp) return false;
-      p.lots.forEach(function (l) {
-        if (l.qty > 0) outs.push({ pid: p.id, qty: l.qty, lot: lotName(l), exp: l.exp });
-        else if (l.qty < 0) ins.push({ pid: p.id, qty: -l.qty, lot: lotName(l), exp: l.exp });
-      });
-      if (q > 0) ins.push({ pid: p.id, qty: q, lot: 'INV-' + t, exp: exp });
-      return true;
-    }
-    d = q - p.stock;
-    if (d === 0) return false;
-    if (d > 0) { ins.push({ pid: p.id, qty: d, lot: 'Ajustement', exp: '' }); return true; }
-    d = -d;
-    p.lots.forEach(function (l) { // on retire d'abord les lots qui expirent le plus tôt
-      if (d <= 0 || l.qty <= 0) return;
-      var x = Math.min(d, l.qty); d -= x; outs.push({ pid: p.id, qty: x, lot: lotName(l), exp: l.exp });
-    });
-    return true;
-  }
-  var csh = sh('Catalogue', C), nCat = 0;
-  (b.rows || []).forEach(function (r) {
+function importInventory(b, u) { // le fichier devient le stock actuel : lots, quantités, besoins ; tout intrant absent du fichier est retiré
+  var rowsIn = b.rows || [];
+  if (!rowsIn.length) throw new Error('Le fichier ne contient aucune ligne.');
+  var cat = catalogue(), ref = 'INVENTAIRE ' + today(), entries = [], byKey = {}, i;
+  rowsIn.forEach(function (r) {
     var nm = String(r.name || '').trim();
     if (!nm) return;
     var c = null, bn = r.num && cat[r.num - 1];
     if (bn && norm(catLabel(bn)) === norm(nm)) c = bn;
     else cat.forEach(function (x) { if (!c && norm(catLabel(x)) === norm(nm)) c = x; });
-    if (!c) { // intrant absent du catalogue : il y est ajouté
-      c = { id: Utilities.getUuid(), name: nm, forme: '', dosage: '', cond: '' };
-      appendText(csh, [c.id, nm, '', '', '']); cat.push(c); nCat++;
+    var e = c ? byKey[c.id] : byKey['n:' + norm(nm)];
+    if (!e) {
+      if (!c) c = { id: Utilities.getUuid(), name: nm, forme: '', dosage: '', cond: '', isNew: true };
+      e = { c: c, lots: {}, besoin: null };
+      byKey[c.id] = e; byKey['n:' + norm(nm)] = e; entries.push(e);
     }
-    var p = pByC[c.id];
-    if (!p) { // fiche de stock créée pour chaque intrant de l'inventaire
-      var id = Utilities.getUuid();
-      ps.appendRow([id, catLabel(c), c.cond, 0, 0, '', c.id]);
-      p = pByC[c.id] = { id: id, cid: c.id, lots: [], stock: 0 }; nNew++;
-    }
-    seen[c.id] = 1;
-    if (r.qty === null || r.qty === undefined || r.qty === '' || isNaN(+r.qty)) return; // sans quantité : stock existant inchangé
-    if (adjust(p, Math.max(0, +r.qty), r.exp || '')) nUp++;
+    var q = (r.qty === null || r.qty === undefined || r.qty === '' || isNaN(+r.qty)) ? 0 : Math.max(0, Math.round(+r.qty));
+    var lot = String(r.lot || '').trim(), exp = r.exp || '', k = norm(lot) + '|' + exp;
+    e.lots[k] = e.lots[k] || { lot: lot, exp: exp, qty: 0 };
+    e.lots[k].qty += q;
+    if (r.besoin !== null && r.besoin !== undefined && r.besoin !== '' && !isNaN(+r.besoin)) e.besoin = Math.max(0, Math.round(+r.besoin));
   });
-  if (b.zeroMissing) prods.forEach(function (p) { if (!seen[p.cid] && p.stock !== 0 && adjust(p, 0, '')) nZero++; });
-  if (!(b.rows || []).length) throw new Error('Le fichier ne contient aucune ligne.');
+  if (!entries.length) throw new Error('Aucun intrant reconnu dans le fichier.');
+  var keep = {}, nCat = 0;
+  entries.forEach(function (e) { keep[e.c.id] = 1; if (e.c.isNew) nCat++; });
+  // 1. intrants absents du fichier : retirés de la plateforme (stock, mouvements, catalogue)
+  var ps = sh('Produits', P), pr = ps.getDataRange().getValues(), gone = {}, nGone = 0;
+  for (i = pr.length - 1; i >= 1; i--) if (pr[i][0] !== '' && !keep[String(pr[i][6])]) { gone[String(pr[i][0])] = 1; ps.deleteRow(i + 1); nGone++; }
+  if (nGone) {
+    var ms = sh('Mouvements', M), mr = ms.getDataRange().getValues();
+    for (i = mr.length - 1; i >= 1; i--) if (gone[String(mr[i][6])]) ms.deleteRow(i + 1);
+  }
+  // 2. le catalogue devient la liste du fichier, dans l'ordre du fichier
+  var cs = sh('Catalogue', C), lastC = cs.getLastRow();
+  if (lastC > 1) cs.deleteRows(2, lastC - 1);
+  var cd = entries.map(function (e) { return [e.c.id, e.c.name, e.c.forme || '', String(e.c.dosage || ''), e.c.cond || '']; });
+  var g = cs.getRange(2, 1, cd.length, 5); g.setNumberFormat('@'); g.setValues(cd);
+  // 3. fiches de stock manquantes
+  var have = {}, nNew = 0;
+  ps.getDataRange().getValues().slice(1).forEach(function (r) { if (r[0] !== '') have[String(r[6])] = String(r[0]); });
+  entries.forEach(function (e) {
+    if (have[e.c.id]) return;
+    var id = Utilities.getUuid(); ps.appendRow([id, catLabel(e.c), e.c.cond || '', 0, 0, '', e.c.id, '']); have[e.c.id] = id; nNew++;
+  });
+  SpreadsheetApp.flush();
+  // 4. besoins exprimés dans l'inventaire
+  var all = ps.getDataRange().getValues(), bes = {}, col = [], nBes = 0;
+  entries.forEach(function (e) { bes[have[e.c.id]] = e.besoin; if (e.besoin !== null) nBes++; });
+  for (i = 1; i < all.length; i++) { var v = bes[String(all[i][0])]; col.push([v === undefined || v === null ? '' : v]); }
+  if (col.length) ps.getRange(2, 8, col.length, 1).setValues(col);
+  // 5. stock : lot par lot, les quantités du fichier remplacent le stock
+  var pById = {}, outs = [], ins = [], nUp = 0, nLots = 0;
+  getProducts(groupMoves()).forEach(function (p) { pById[p.id] = p; });
+  entries.forEach(function (e) {
+    var p = pById[have[e.c.id]]; if (!p) return;
+    var cur = {}, tgt = {}, changed = false;
+    p.lots.forEach(function (l) { var nm = l.lot === 'Sans lot' ? '' : l.lot; cur[norm(nm) + '|' + l.exp] = { lot: nm, exp: l.exp, qty: l.qty }; });
+    Object.keys(e.lots).forEach(function (k) {
+      var l = e.lots[k], exp = l.exp;
+      if (!exp && l.lot) Object.keys(cur).forEach(function (ck) { if (!exp && cur[ck].exp && norm(cur[ck].lot) === norm(l.lot)) exp = cur[ck].exp; }); // péremption déjà connue du lot
+      var kk = norm(l.lot) + '|' + exp;
+      tgt[kk] = tgt[kk] || { lot: l.lot, exp: exp, qty: 0 }; tgt[kk].qty += l.qty;
+    });
+    Object.keys(cur).forEach(function (k) {
+      var d = (tgt[k] ? tgt[k].qty : 0) - cur[k].qty;
+      if (d > 0) ins.push({ pid: p.id, qty: d, lot: cur[k].lot, exp: cur[k].exp });
+      else if (d < 0) outs.push({ pid: p.id, qty: -d, lot: cur[k].lot, exp: cur[k].exp });
+      if (d) changed = true;
+    });
+    Object.keys(tgt).forEach(function (k) {
+      if (tgt[k].qty > 0) nLots++;
+      if (cur[k] || !(tgt[k].qty > 0)) return;
+      ins.push({ pid: p.id, qty: tgt[k].qty, lot: tgt[k].lot, exp: tgt[k].exp }); changed = true;
+    });
+    if (changed) nUp++;
+  });
   appendMove('out', ref, outs, u);
   appendMove('in', ref, ins, u);
-  INFO = 'Point de disponibilité appliqué : ' + nUp + ' intrant(s) mis à jour' + (nNew ? ', ' + nNew + ' intrant(s) ajouté(s) au stock' : '') + (nZero ? ', ' + nZero + ' mis à zéro' : '') + (nCat ? ', ' + nCat + ' nouvel(aux) intrant(s) ajouté(s) au catalogue' : '') + '.';
+  logAction(u, 'Import inventaire', entries.length + ' intrant(s), ' + nLots + ' lot(s), ' + nGone + ' retiré(s)');
+  INFO = 'Inventaire appliqué : ' + entries.length + ' intrant(s) et ' + nLots + ' lot(s) en stock' + (nUp ? ', ' + nUp + ' intrant(s) dont le stock a changé' : '') + (nCat ? ', ' + nCat + ' nouvel(aux) intrant(s)' : '') + (nGone ? ', ' + nGone + ' intrant(s) absent(s) du fichier retiré(s) de la plateforme' : '') + (nBes ? ', ' + nBes + ' besoin(s) exprimé(s) pris en compte' : '') + '.';
+}
+function resetAll(u) { // gestionnaire principal : remet à zéro tous les enregistrements (mouvements, quantités, besoins, numérotation)
+  if (u.id !== mainManagerId()) throw new Error('Réservé au gestionnaire principal.');
+  var ms = sh('Mouvements', M), lm = ms.getLastRow(), n = Math.max(0, lm - 1);
+  if (lm > 1) ms.deleteRows(2, lm - 1);
+  var ps = sh('Produits', P), lp = ps.getLastRow();
+  if (lp > 1) { ps.getRange(2, 4, lp - 1, 1).setValue(0); ps.getRange(2, 6, lp - 1, 1).clearContent(); ps.getRange(2, 8, lp - 1, 1).clearContent(); }
+  var pr = PropertiesService.getScriptProperties();
+  Object.keys(pr.getProperties()).forEach(function (k) { if (k.indexOf('courSeq_') === 0) pr.deleteProperty(k); });
+  logAction(u, 'Remise à zéro', n + ' ligne(s) de mouvement supprimée(s), stocks et besoins remis à zéro, numérotation des courriers repartie de 1');
+  INFO = 'Tous les enregistrements ont été remis à zéro (' + n + ' ligne(s) de mouvement supprimée(s)).';
 }
 
 /* ---------- Import d'un bordereau (reçu ou livré) ---------- */
@@ -508,7 +569,7 @@ function deleteCatalogueTotal(id, u) { // retire l'intrant du catalogue, du stoc
 
 function doPost(e) {
   try {
-    INFO = '';
+    INFO = ''; LAST = '';
     var b = JSON.parse(e.postData.contents), a = b.action;
     if (a === 'status') return json({ ok: true, setup: users().length === 0 });
     if (a === 'setup') return withLock(function () {
@@ -518,7 +579,7 @@ function doPost(e) {
     if (a === 'login') return login(b);
     var u = auth(b.token);
     if (a !== 'data') withLock(function () {
-      var mgr = ['addProduct', 'updateProduct', 'deleteProduct', 'deleteMove', 'addUser', 'updateUser', 'addCatalogue', 'updateCatalogue', 'deleteCatalogue', 'importCatalogue', 'addFromCatalogue', 'importSheet', 'importInventory', 'importBordereau', 'adjustStock', 'enableAlerts', 'sendAlertsNow', 'deleteCatalogueTotal'];
+      var mgr = ['addProduct', 'updateProduct', 'deleteProduct', 'deleteMove', 'addUser', 'updateUser', 'addCatalogue', 'updateCatalogue', 'deleteCatalogue', 'importCatalogue', 'addFromCatalogue', 'importSheet', 'importInventory', 'importBordereau', 'adjustStock', 'enableAlerts', 'sendAlertsNow', 'deleteCatalogueTotal', 'resetAll', 'saveSettings'];
       if (mgr.indexOf(a) > -1 && u.role !== 'gestionnaire') throw new Error('Réservé au gestionnaire.');
       if (a === 'saveMove') {
         var mv = b.move || {};
@@ -544,11 +605,13 @@ function doPost(e) {
       else if (a === 'importBordereau') importBordereau(b.move, u);
       else if (a === 'adjustStock') adjustStock(b.adj, u);
       else if (a === 'deleteCatalogueTotal') deleteCatalogueTotal(b.id, u);
+      else if (a === 'resetAll') resetAll(u);
+      else if (a === 'saveSettings') saveSettings(b, u);
       else if (a === 'enableAlerts') { installerAlerteQuotidienne(); INFO = 'Alertes quotidiennes activées : un e-mail est envoyé chaque jour vers 7 h.'; }
       else if (a === 'sendAlertsNow') alertesEmail(true);
       else throw new Error('Action inconnue.');
     });
-    return json({ ok: true, data: getData(u), info: INFO });
+    return json({ ok: true, data: getData(u), info: INFO, last: LAST });
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
 }
 
