@@ -3,7 +3,7 @@
  * Coller dans Extensions > Apps Script, puis Déployer > Gérer les déploiements > Modifier > Nouvelle version.
  * Alertes par e-mail : exécuter une fois installerAlerteQuotidienne().
  */
-var VERSION = 18; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
+var VERSION = 19; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
 var P = ['id', 'nom', 'unite', 'stock_depart', 'stock_securite', 'peremption_depart', 'catalogue_id', 'besoin'];
 var C = ['id', 'nom', 'forme', 'dosage', 'conditionnement'];
 var M = ['bordereau_id', 'type', 'date', 'ref', 'type_destination', 'partenaire', 'produit_id', 'qte', 'lot', 'peremption', 'utilisateur', 'receptionnaire', 'autres_signataires', 'confirme_par'];
@@ -46,20 +46,56 @@ function courrierTake(d) {
 
 /* ---------- Utilisateurs ---------- */
 function hash(pw, salt) { return salt + ':' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + pw)); }
+/* Mots de passe : stockés EN CLAIR dans la colonne « mot_de_passe » de la feuille Utilisateurs, lisibles et modifiables directement dans le Google Sheet.
+   Les anciens mots de passe hachés restent acceptés et sont convertis à la première connexion. */
+function pwTrim(v) { return String(v == null ? '' : v).trim(); }
+function pwOk(u, pw) {
+  var st = pwTrim(u.hash), p = pwTrim(pw), m;
+  if (!st || !p) return false;
+  if (st === p) return true;
+  m = st.match(/^([0-9a-f]{8}):/);
+  return !!m && hash(p, m[1]) === st;
+}
+function setPw(id, pw) {
+  var s = sh('Utilisateurs', U), r = s.getDataRange().getValues();
+  for (var i = 1; i < r.length; i++) if (String(r[i][0]) === id) { var c = s.getRange(i + 1, 4); c.setNumberFormat('@'); c.setValue(pwTrim(pw)); }
+}
+function pwFormat() { // colonne en texte : un mot de passe comme 012345 garde son zéro
+  var pr = PropertiesService.getScriptProperties();
+  if (pr.getProperty('pwfmt')) return;
+  var s = sh('Utilisateurs', U); s.getRange(2, 4, Math.max(1, s.getMaxRows() - 1), 1).setNumberFormat('@'); pr.setProperty('pwfmt', '1');
+}
+function forgot(b) { // mot de passe oublié : envoi à l'adresse e-mail enregistrée du compte
+  var q = String(b.email || '').trim().toLowerCase(), msg = 'Si ce compte existe et possède une adresse e-mail, un message vient de lui être envoyé.';
+  if (!q) throw new Error('Saisissez l’adresse e-mail de votre compte.');
+  var u = users().filter(function (x) { return x.actif && x.email && (String(x.email).trim().toLowerCase() === q || x.login === q); })[0];
+  if (!u) return json({ ok: true, info: msg });
+  var cache = CacheService.getScriptCache(), k = 'forgot_' + u.id;
+  if (cache.get(k)) return json({ ok: true, info: msg });
+  cache.put(k, '1', 300);
+  var pw = pwTrim(u.hash);
+  if (/^[0-9a-f]{8}:/.test(pw)) { pw = Utilities.getUuid().replace(/-/g, '').slice(0, 8); setPw(u.id, pw); } // ancien mot de passe haché : non récupérable, un nouveau est attribué
+  MailApp.sendEmail(String(u.email).trim(), 'Gestion des intrants : votre mot de passe', 'Bonjour ' + u.name + ',\n\nIdentifiant : ' + u.login + '\nMot de passe : ' + pw + '\n\nConnectez-vous avec ces informations. Le gestionnaire peut modifier votre mot de passe à tout moment.');
+  return json({ ok: true, info: msg });
+}
 function users() {
   return rows('Utilisateurs', U).map(function (r) { return { id: String(r[0]), name: r[1], login: r[2], hash: r[3], role: r[4], actif: r[5] === true || r[5] === 'TRUE', email: r[6] }; });
 }
 function createUser(b, role) {
   var login = String(b.login || '').trim().toLowerCase();
   if (!String(b.name || '').trim() || !login) throw new Error('Nom et identifiant requis.');
-  if (String(b.password || '').length < 6) throw new Error('Mot de passe : 6 caractères minimum.');
+  if (pwTrim(b.password).length < 6) throw new Error('Mot de passe : 6 caractères minimum.');
   if (users().some(function (u) { return u.login === login; })) throw new Error('Cet identifiant existe déjà.');
-  sh('Utilisateurs', U).appendRow([Utilities.getUuid(), String(b.name).trim(), login, hash(b.password, Utilities.getUuid().slice(0, 8)), role, true, b.email || '']);
+  var us = sh('Utilisateurs', U), row = us.getLastRow() + 1;
+  us.getRange(row, 4).setNumberFormat('@');
+  us.getRange(row, 1, 1, 7).setValues([[Utilities.getUuid(), String(b.name).trim(), login, pwTrim(b.password), role, true, b.email || '']]);
 }
 function login(b) {
   var l = String(b.login || '').trim().toLowerCase();
   var u = users().filter(function (x) { return x.login === l; })[0];
-  if (!u || !u.actif || hash(String(b.password || ''), u.hash.split(':')[0]) !== u.hash) throw new Error('Identifiant ou mot de passe incorrect.');
+  if (!u || !u.actif || !pwOk(u, b.password)) throw new Error('Identifiant ou mot de passe incorrect.');
+  pwFormat();
+  if (pwTrim(u.hash) !== pwTrim(b.password)) setPw(u.id, b.password); // ancien format haché converti en clair
   var t = Utilities.getUuid();
   CacheService.getScriptCache().put(t, u.id, 21600);
   return json({ ok: true, token: t });
@@ -83,8 +119,9 @@ function updateUser(b) {
     if (b.name) s.getRange(i + 1, 2).setValue(b.name);
     if (b.email !== undefined) s.getRange(i + 1, 7).setValue(b.email);
     if (b.password) {
-      if (b.password.length < 6) throw new Error('Mot de passe : 6 caractères minimum.');
-      s.getRange(i + 1, 4).setValue(hash(b.password, Utilities.getUuid().slice(0, 8)));
+      if (pwTrim(b.password).length < 6) throw new Error('Mot de passe : 6 caractères minimum.');
+      s.getRange(i + 1, 4).setNumberFormat('@');
+      s.getRange(i + 1, 4).setValue(pwTrim(b.password));
     }
   }
 }
@@ -614,6 +651,7 @@ function doPost(e) {
       createUser(b, 'gestionnaire'); return login(b);
     });
     if (a === 'login') return login(b);
+    if (a === 'forgot') return withLock(function () { return forgot(b); });
     var u = auth(b.token);
     if (a !== 'data') withLock(function () {
       var mgr = ['addProduct', 'updateProduct', 'deleteProduct', 'deleteMove', 'addUser', 'updateUser', 'addCatalogue', 'updateCatalogue', 'deleteCatalogue', 'importCatalogue', 'addFromCatalogue', 'importSheet', 'importInventory', 'importBordereau', 'adjustStock', 'enableAlerts', 'sendAlertsNow', 'deleteCatalogueTotal', 'resetAll', 'saveSettings'];

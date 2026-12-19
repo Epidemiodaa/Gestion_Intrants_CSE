@@ -59,3 +59,8 @@ Le gestionnaire principal (le premier gestionnaire actif) peut supprimer totalem
 
 ## Limites
 Les notifications sur l'appareil s'affichent à l'ouverture de l'application. Hors application, les alertes arrivent par e-mail. L'URL de l'API est publique, mais toutes les actions exigent une connexion.
+
+## Mots de passe
+- Les mots de passe sont stockés **en clair** dans la feuille `Utilisateurs` (colonne `mot_de_passe`) : le gestionnaire peut les lire et les modifier directement dans le Google Sheet (prise en compte à la connexion suivante). Les adresses e-mail (colonne `email`) s'y corrigent aussi. Les anciens mots de passe hachés restent acceptés et sont convertis en clair à la première connexion.
+- **Mot de passe oublié ?** (écran de connexion) : l'utilisateur saisit l'adresse e-mail de son compte (ou son identifiant) ; le mot de passe est envoyé à l'adresse enregistrée. Un compte encore en ancien format haché reçoit un mot de passe provisoire. Une demande toutes les 5 minutes par compte ; la réponse est la même que le compte existe ou non.
+- Attention : toute personne ayant accès à la feuille voit les mots de passe. Limitez le partage du Google Sheet aux gestionnaires.
