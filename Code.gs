@@ -3,10 +3,10 @@
  * Coller dans Extensions > Apps Script, puis Déployer > Gérer les déploiements > Modifier > Nouvelle version.
  * Alertes par e-mail : exécuter une fois installerAlerteQuotidienne().
  */
-var VERSION = 17; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
+var VERSION = 18; // à incrémenter à chaque évolution : l'application signale un script Google pas à jour
 var P = ['id', 'nom', 'unite', 'stock_depart', 'stock_securite', 'peremption_depart', 'catalogue_id', 'besoin'];
 var C = ['id', 'nom', 'forme', 'dosage', 'conditionnement'];
-var M = ['bordereau_id', 'type', 'date', 'ref', 'type_destination', 'partenaire', 'produit_id', 'qte', 'lot', 'peremption', 'utilisateur', 'receptionnaire', 'autres_signataires'];
+var M = ['bordereau_id', 'type', 'date', 'ref', 'type_destination', 'partenaire', 'produit_id', 'qte', 'lot', 'peremption', 'utilisateur', 'receptionnaire', 'autres_signataires', 'confirme_par'];
 var U = ['id', 'nom', 'login', 'mot_de_passe', 'role', 'actif', 'email'];
 
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -21,6 +21,7 @@ function sh(name, head) {
 function rows(name, head) { return sh(name, head).getDataRange().getValues().slice(1).filter(function (r) { return r[0] !== ''; }); }
 function fd(v) { return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(v || ''); }
 function withLock(fn) { var l = LockService.getScriptLock(); l.waitLock(20000); try { return fn(); } finally { l.releaseLock(); } }
+function frd(d) { return d ? String(d).split('-').reverse().join('/') : ''; }
 function today() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
 
 var LAST = '';
@@ -89,11 +90,11 @@ function updateUser(b) {
 }
 
 /* ---------- Données ---------- */
-function groupMoves() {
+function groupMoves(name) { // name : 'Emis' pour les bordereaux émis non confirmés (stock non sorti)
   var map = {}, arr = [];
-  rows('Mouvements', M).forEach(function (r) {
+  rows(name || 'Mouvements', M).forEach(function (r) {
     var m = map[r[0]];
-    if (!m) { m = map[r[0]] = { id: String(r[0]), type: r[1], date: fd(r[2]), ref: r[3], dest: r[4], party: r[5], user: r[10] || '', recep: r[11] || '', signers: r[12] || '', lines: [] }; arr.push(m); }
+    if (!m) { m = map[r[0]] = { id: String(r[0]), type: r[1], date: fd(r[2]), ref: r[3], dest: r[4], party: r[5], user: r[10] || '', recep: r[11] || '', signers: r[12] || '', confBy: r[13] || '', lines: [] }; arr.push(m); }
     m.lines.push({ pid: String(r[6]), qty: +r[7], lot: r[8] || '', exp: fd(r[9]) });
   });
   return arr;
@@ -144,7 +145,7 @@ function getProducts(moves) {
 }
 function getData(u) {
   var moves = groupMoves();
-  var d = { version: VERSION, me: { id: u.id, name: u.name, role: u.role, main: u.role === 'gestionnaire' && u.id === mainManagerId() }, products: getProducts(moves), catalogue: catalogue(), moves: moves.reverse(), settings: settings(), courrierNext: courrierNext() };
+  var d = { version: VERSION, me: { id: u.id, name: u.name, role: u.role, main: u.role === 'gestionnaire' && u.id === mainManagerId() }, products: getProducts(moves), catalogue: catalogue(), moves: moves.reverse(), emis: groupMoves('Emis').reverse(), settings: settings(), courrierNext: courrierNext() };
   if (u.role === 'gestionnaire') d.users = users().map(function (x) { return { id: x.id, name: x.name, login: x.login, role: x.role, actif: x.actif, email: x.email, main: x.id === mainManagerId() }; });
   if (u.role === 'gestionnaire') {
     d.sheets = listSheets();
@@ -165,7 +166,7 @@ function updateProduct(p) {
   }
 }
 function deleteProduct(id) {
-  var used = groupMoves().some(function (m) { return m.lines.some(function (l) { return l.pid === id; }); });
+  var used = groupMoves().concat(groupMoves('Emis')).some(function (m) { return m.lines.some(function (l) { return l.pid === id; }); });
   if (used) throw new Error('Ce produit a des mouvements : suppression impossible.');
   var s = sh('Produits', P), r = s.getDataRange().getValues();
   for (var i = r.length - 1; i >= 1; i--) if (String(r[i][0]) === id) s.deleteRow(i + 1);
@@ -189,13 +190,45 @@ function saveMove(m, u) {
     if (need > 0) throw new Error('Stock utilisable insuffisant pour ' + p.name + ' (disponible : ' + p.usable + ').');
   });
   if (m.type === 'out' && (!ref || ref === courrierNext(m.date))) ref = courrierTake(m.date); // n° de courrier attribué automatiquement
-  var id = Utilities.getUuid(), s = sh('Mouvements', M);
+  var pending = m.type === 'out' && (u.id !== mainManagerId() || !!m.emisOnly); // sortie à deux niveaux : émise, puis confirmée par l'administrateur principal
+  var id = Utilities.getUuid(), s = sh(pending ? 'Emis' : 'Mouvements', M);
   LAST = id;
-  var data = out.map(function (l) { return [id, m.type, m.date, ref, m.dest || '', m.party || '', l.pid, l.qty, l.lot, l.exp, u.name, m.type === 'out' ? String(m.recep).trim() : '', m.signers || '']; });
+  var data = out.map(function (l) { return [id, m.type, m.date, ref, m.dest || '', m.party || '', l.pid, l.qty, l.lot, l.exp, u.name, m.type === 'out' ? String(m.recep).trim() : '', m.signers || '', pending ? '' : u.name]; });
   var start = s.getLastRow() + 1;
   s.getRange(start, 3, data.length, 1).setNumberFormat('@');
   s.getRange(start, 10, data.length, 1).setNumberFormat('@');
   s.getRange(start, 1, data.length, M.length).setValues(data);
+  if (pending) INFO = u.id !== mainManagerId() ? 'Bordereau émis (n° ' + ref + '). Le stock ne sortira qu’après confirmation de l’administrateur principal.' : 'Bordereau émis (n° ' + ref + ') sans sortie de stock. Confirmez-le dans l’Historique pour sortir les produits.';
+}
+function emisRows(id) { var s = sh('Emis', M), r = s.getDataRange().getValues(), idx = [], i; for (i = 1; i < r.length; i++) if (String(r[i][0]) === id) idx.push(i); return { s: s, r: r, idx: idx }; }
+function confirmEmis(id, u) { // seul l'administrateur principal fait sortir les produits du stock
+  if (u.id !== mainManagerId()) throw new Error('Seul l’administrateur principal peut confirmer une sortie.');
+  var e = emisRows(id), need = {}, prods = getProducts(groupMoves());
+  if (!e.idx.length) throw new Error('Bordereau émis introuvable (déjà confirmé ou annulé).');
+  e.idx.forEach(function (i) { var r = e.r[i], k = String(r[6]) + '|' + (r[8] || '') + '|' + fd(r[9]); need[k] = (need[k] || 0) + (+r[7]); });
+  Object.keys(need).forEach(function (k) {
+    var a = k.split('|'), p = prods.filter(function (x) { return x.id === a[0]; })[0], have = 0;
+    if (!p) throw new Error('Un produit de ce bordereau n’existe plus : annulez-le.');
+    p.lots.forEach(function (l) { if ((l.lot === 'Sans lot' ? '' : l.lot) === a[1] && l.exp === a[2]) have += l.qty; });
+    if (have < need[k]) throw new Error('Stock insuffisant pour ' + p.name + (a[1] ? ', lot ' + a[1] : '') + ' (disponible : ' + have + ', demandé : ' + need[k] + '). Annulez ce bordereau et émettez-en un nouveau.');
+  });
+  var data = e.idx.map(function (i) { var r = e.r[i].slice(0, 13); r[2] = fd(r[2]); r[9] = fd(r[9]); r.push(u.name); return r; }), ref = e.r[e.idx[0]][3];
+  var ms = sh('Mouvements', M), start = ms.getLastRow() + 1;
+  ms.getRange(start, 3, data.length, 1).setNumberFormat('@');
+  ms.getRange(start, 10, data.length, 1).setNumberFormat('@');
+  ms.getRange(start, 1, data.length, M.length).setValues(data);
+  for (var j = e.idx.length - 1; j >= 0; j--) e.s.deleteRow(e.idx[j] + 1);
+  logAction(u, 'Confirmation de sortie', 'n° ' + ref + ', ' + data.length + ' ligne(s)');
+  INFO = 'Sortie confirmée (n° ' + ref + ') : le stock est mis à jour.';
+}
+function cancelEmis(id, u) { // l'émetteur ou l'administrateur principal ; aucun stock n'a été sorti
+  var e = emisRows(id);
+  if (!e.idx.length) throw new Error('Bordereau émis introuvable (déjà confirmé ou annulé).');
+  var who = String(e.r[e.idx[0]][10]), ref = e.r[e.idx[0]][3];
+  if (u.id !== mainManagerId() && who !== u.name) throw new Error('Seul l’émetteur ou l’administrateur principal peut annuler ce bordereau.');
+  for (var j = e.idx.length - 1; j >= 0; j--) e.s.deleteRow(e.idx[j] + 1);
+  logAction(u, 'Annulation de bordereau émis', 'n° ' + ref);
+  INFO = 'Bordereau émis annulé (n° ' + ref + ') : aucun produit n’était sorti du stock.';
 }
 function deleteMove(id) {
   var s = sh('Mouvements', M), r = s.getDataRange().getValues();
@@ -409,7 +442,7 @@ var INFO = '';
 function appendMove(type, ref, lines, u, party) {
   if (!lines.length) return;
   var id = Utilities.getUuid(), s = sh('Mouvements', M), t = today();
-  var data = lines.map(function (l) { return [id, type, t, ref, 'Ajustement inventaire', party || 'Point de disponibilité', l.pid, l.qty, l.lot, l.exp, u.name, '', '']; });
+  var data = lines.map(function (l) { return [id, type, t, ref, 'Ajustement inventaire', party || 'Point de disponibilité', l.pid, l.qty, l.lot, l.exp, u.name, '', '', u.name]; });
   var start = s.getLastRow() + 1;
   s.getRange(start, 3, data.length, 1).setNumberFormat('@');
   s.getRange(start, 10, data.length, 1).setNumberFormat('@');
@@ -444,8 +477,10 @@ function importInventory(b, u) { // le fichier devient le stock actuel : lots, q
   var ps = sh('Produits', P), pr = ps.getDataRange().getValues(), gone = {}, nGone = 0;
   for (i = pr.length - 1; i >= 1; i--) if (pr[i][0] !== '' && !keep[String(pr[i][6])]) { gone[String(pr[i][0])] = 1; ps.deleteRow(i + 1); nGone++; }
   if (nGone) {
-    var ms = sh('Mouvements', M), mr = ms.getDataRange().getValues();
-    for (i = mr.length - 1; i >= 1; i--) if (gone[String(mr[i][6])]) ms.deleteRow(i + 1);
+    ['Mouvements', 'Emis'].forEach(function (nm) {
+      var ms = sh(nm, M), mr = ms.getDataRange().getValues(), q;
+      for (q = mr.length - 1; q >= 1; q--) if (gone[String(mr[q][6])]) ms.deleteRow(q + 1);
+    });
   }
   // 2. le catalogue devient la liste du fichier, dans l'ordre du fichier
   var cs = sh('Catalogue', C), lastC = cs.getLastRow();
@@ -500,6 +535,7 @@ function resetAll(u) { // gestionnaire principal : remet à zéro tous les enreg
   if (u.id !== mainManagerId()) throw new Error('Réservé au gestionnaire principal.');
   var ms = sh('Mouvements', M), lm = ms.getLastRow(), n = Math.max(0, lm - 1);
   if (lm > 1) ms.deleteRows(2, lm - 1);
+  var es = sh('Emis', M), le = es.getLastRow(); if (le > 1) { es.deleteRows(2, le - 1); n += le - 1; }
   var ps = sh('Produits', P), lp = ps.getLastRow();
   if (lp > 1) { ps.getRange(2, 4, lp - 1, 1).setValue(0); ps.getRange(2, 6, lp - 1, 1).clearContent(); ps.getRange(2, 8, lp - 1, 1).clearContent(); }
   var pr = PropertiesService.getScriptProperties();
@@ -531,7 +567,7 @@ function importBordereau(m, u) { // lignes : { cid (intrant du catalogue), qty, 
     if (!have[c.id]) { var id = Utilities.getUuid(); ps.appendRow([id, catLabel(c), c.cond, 0, 0, '', c.id]); have[c.id] = id; } // mis en stock automatiquement
   });
   SpreadsheetApp.flush();
-  saveMove({ type: m.type, date: m.date || today(), ref: m.ref, dest: m.dest, party: m.party, recep: m.recep, signers: m.signers,
+  saveMove({ type: m.type, emisOnly: !!m.emisOnly, date: m.date || today(), ref: m.ref, dest: m.dest, party: m.party, recep: m.recep, signers: m.signers,
     lines: m.lines.map(function (l) { return { pid: have[l.cid], qty: +l.qty, lot: l.lot || '', exp: l.exp || '' }; }) }, u);
 }
 
@@ -560,8 +596,9 @@ function deleteCatalogueTotal(id, u) { // retire l'intrant du catalogue, du stoc
   if (!c) throw new Error('Intrant introuvable.');
   var ps = sh('Produits', P), pr = ps.getDataRange().getValues(), pids = {}, i, j, k, n = 0;
   for (i = pr.length - 1; i >= 1; i--) if (String(pr[i][6]) === id) { pids[String(pr[i][0])] = 1; ps.deleteRow(i + 1); }
-  var ms = sh('Mouvements', M), mr = ms.getDataRange().getValues();
+  var ms = sh('Mouvements', M), mr = ms.getDataRange().getValues(), es = sh('Emis', M), er = es.getDataRange().getValues();
   for (j = mr.length - 1; j >= 1; j--) if (pids[String(mr[j][6])]) { ms.deleteRow(j + 1); n++; }
+  for (j = er.length - 1; j >= 1; j--) if (pids[String(er[j][6])]) es.deleteRow(j + 1);
   var cs = sh('Catalogue', C), cr = cs.getDataRange().getValues();
   for (k = cr.length - 1; k >= 1; k--) if (String(cr[k][0]) === id) cs.deleteRow(k + 1);
   logAction(u, 'Suppression totale d\'un intrant', catLabel(c) + ' : ' + n + ' ligne(s) de mouvement supprimée(s)');
@@ -589,6 +626,8 @@ function doPost(e) {
         }
         saveMove(mv, u);
       }
+      else if (a === 'confirmEmis') confirmEmis(b.id, u);
+      else if (a === 'cancelEmis') cancelEmis(b.id, u);
       else if (a === 'addProduct') addProduct(b.product);
       else if (a === 'updateProduct') updateProduct(b.product);
       else if (a === 'deleteProduct') deleteProduct(b.id);
@@ -624,7 +663,7 @@ function alertesEmail(force) {
     p.lots.forEach(function (l) {
       if (!l.exp || l.qty <= 0) return;
       if (l.exp < t) { nP++; L.push('PÉRIMÉ : ' + p.name + ', lot ' + l.lot + ' (' + l.qty + ')'); }
-      else if (l.exp <= lim) { nP++; L.push('Péremption proche : ' + p.name + ', lot ' + l.lot + ', ' + l.exp + ' (' + l.qty + ')'); }
+      else if (l.exp <= lim) { nP++; L.push('Péremption proche : ' + p.name + ', lot ' + l.lot + ', ' + frd(l.exp) + ' (' + l.qty + ')'); }
     });
   });
   var to = users().filter(function (u) { return u.actif && u.role === 'gestionnaire' && u.email; }).map(function (u) { return u.email; }).join(',');

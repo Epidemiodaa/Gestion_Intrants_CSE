@@ -26,6 +26,8 @@ Onglet **Inventaire** (gestionnaire) : téléchargez le modèle Excel (`N°, Int
 ## Sorties et bordereau d'envoi
 - Une sortie reçoit un **n° de courrier** automatique (modifiable), selon le modèle réglé par le gestionnaire principal dans l'onglet Utilisateurs (`{N}` numéro d'ordre annuel, `{NNN}` sur 3 chiffres, `{AAAA}` année). Modèle par défaut : `{N}/{AAAA}/MS/DDS-ZOU//ZS-DAA/CAR/SA`.
 - À l'enregistrement, **Imprimer le bordereau de livraison** produit le bordereau d'envoi de la Direction départementale de la santé du Zou (désignation, quantité, observation = lot et péremption). Il reste réimprimable depuis l'Historique.
+- **Sortie à deux niveaux** : si l'utilisateur n'est pas l'administrateur principal (même gestionnaire), le bordereau est seulement **émis** (feuille `Emis`) : on peut le voir, l'imprimer ou l'exporter en PDF, mais **le stock ne sort pas**. L'administrateur principal le **confirme** depuis l'Historique (les lots du bordereau sont alors sortis du stock, avec vérification de la disponibilité) ou l'annule (l'émetteur peut aussi annuler le sien). L'administrateur principal peut aussi cocher « Émettre seulement » (saisie ou import d'un bordereau PDF).
+- **Dates** : saisie et affichage en **jj/mm/aaaa** partout (stockage interne inchangé).
 - L'export du stock se fait en **Excel** (une ligne par lot).
 
 ## Import d'un bordereau
