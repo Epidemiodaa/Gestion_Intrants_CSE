@@ -381,16 +381,53 @@ function vFiche(){const p=S.products.find(x=>x.id===FICHE);if(!p){tab='stock';re
  `<div class="card"><b>Lots en stock</b>${p.lots.length?p.lots.map(l=>`<div class="it"><span>Lot ${esc(l.lot)}<div class="mu ${l.exp&&l.exp<t?'low':''}">${l.exp?'Péremption '+fr(l.exp)+(l.exp<t?' (périmé)':''):'Sans date de péremption'}${l.src||l.date?'<br>Reçu'+(l.date?' le '+fr(l.date):'')+(l.src?' · source : '+esc(l.src):''):''}</div></span><b>${l.qty}</b></div>`).join(''):'<div class="mu">Aucun lot en stock.</div>'}</div>`+
  (isM()?`<div class="card"><b>Corriger la quantité (gestionnaire)</b><div class="mu" style="margin:4px 0">La correction n’est pas une sortie : elle est archivée dans la fiche avec son motif et ne compte pas comme consommation.</div><label>Lot à corriger</label><select id="al" onchange="$('alnew').style.display=this.value==='new'?'block':'none'">${p.lots.map((l,i)=>`<option value="${i}">${esc(l.lot)}${l.exp?' · péremption '+fr(l.exp):''} (actuel : ${l.qty})</option>`).join('')}<option value="new">Autre lot / nouveau lot</option></select><div id="alnew" style="display:none"><div class="row" style="margin-top:6px"><input class="lt" id="aln" placeholder="N° de lot"><input class="ex" id="ale" type="text" inputmode="numeric" maxlength="10" placeholder="jj/mm/aaaa" data-d="1" title="Péremption"></div></div><label>Nouvelle quantité du lot</label><input id="aq" type="number" min="0" inputmode="numeric"><label>Motif</label><select id="am"><option>Erreur de saisie</option><option>Inventaire physique</option><option>Perte</option><option>Casse</option><option>Mise au rebut (péremption)</option><option>Don</option><option>Autre</option></select><input id="an" placeholder="Précision (facultatif)" style="margin-top:6px"><button class="btn" onclick="doAdj()">Enregistrer la correction</button></div>`:'')+
  `<div class="card"><b>Mouvements</b>${R.length?`<div style="overflow-x:auto;margin-top:6px"><table class="tb"><tr><th>Date</th><th>Pièce</th><th>Opération</th><th>Source / destination</th><th>Lot</th><th>Péremption</th><th>Entrée</th><th>Sortie</th><th>Solde</th><th>Par</th></tr>${R.map(r=>`<tr><td>${fr(r.date)}</td><td>${esc(r.ref||'')}</td><td>${esc(r.op)}</td><td>${esc(r.who||'')}</td><td>${esc(r.lot||'')}</td><td>${fr(r.exp)}</td><td class="in">${r.i||''}</td><td class="out">${r.o||''}</td><td><b>${r.bal}</b></td><td>${esc(r.user||'')}</td></tr>`).join('')}</table></div>`:'<div class="mu">Aucun mouvement.</div>'}</div>`+
- `<div class="bar"><button class="btn s" onclick="printFiche()">Imprimer / PDF</button><button class="btn s" onclick="exFicheStock()">Exporter (CSV)</button></div>`}
+ `<div class="bar"><button class="btn s" onclick="pdfFiche()">Télécharger la fiche (PDF)</button><button class="btn s" onclick="exFicheStock()">Exporter (CSV)</button></div>`}
 function doAdj(){const p=S.products.find(x=>x.id===FICHE),v=$('al').value,q=$('aq').value;if(q===''||+q<0)return say('Entrez la nouvelle quantité du lot.');
  let lot='',exp='';if(v==='new'){lot=$('aln').value.trim();exp=di($('ale').value)}else{const l=p.lots[+v];lot=l.lot==='Sans lot'?'':l.lot;exp=l.exp}
  const mo=$('am').value+($('an').value.trim()?' : '+$('an').value.trim():'');
  if(!confirm('Corriger la quantité de ce lot à '+q+' ? (motif : '+mo+')'))return;
  act({action:'adjustStock',adj:{pid:p.id,lot,exp,qty:+q,motif:mo}},'Quantité corrigée : l’ajustement est archivé dans la fiche de stock.')}
 const exFicheStock=()=>{const p=S.products.find(x=>x.id===FICHE);csv('fiche-stock',[['Fiche de stock',p.name],[],['Date','Pièce','Opération','Source / destination','Lot','Péremption','Entrée','Sortie','Solde','Par']].concat(ledger(p).map(r=>[fr(r.date),r.ref,r.op,r.who,r.lot,fr(r.exp),r.i||'',r.o||'',r.bal,r.user])))};
-function printFiche(){const p=S.products.find(x=>x.id===FICHE),R=ledger(p),z=localStorage.getItem('zs')||'';
- const w=window.open('','_blank');if(!w)return say('Autorisez les fenêtres pop-up pour imprimer.');
- w.document.write(`<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Fiche de stock</title><style>@page{size:landscape}body{font:13px system-ui,sans-serif;margin:20px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #888;padding:4px 6px;text-align:left}th{background:#eee}</style><h2>Fiche de stock : ${esc(p.name)}</h2><p>${esc(z)} | Édité le ${fr(today())} par ${esc(S.me.name)} | Stock actuel : <b>${p.stock}</b> | Stock de sécurité : ${p.secu}</p><table><tr><th>Date</th><th>Pièce</th><th>Opération</th><th>Source / destination</th><th>Lot</th><th>Péremption</th><th>Entrée</th><th>Sortie</th><th>Solde</th><th>Par</th></tr>${R.map(r=>`<tr><td>${fr(r.date)}</td><td>${esc(r.ref||'')}</td><td>${esc(r.op)}</td><td>${esc(r.who||'')}</td><td>${esc(r.lot||'')}</td><td>${fr(r.exp)}</td><td>${r.i||''}</td><td>${r.o||''}</td><td><b>${r.bal}</b></td><td>${esc(r.user||'')}</td></tr>`).join('')}</table><script>setTimeout(function(){print()},400)<\/script>`);w.document.close()}
+/* PDF de la fiche de stock (modèle papier), généré sans bibliothèque, donc utilisable hors connexion */
+const DELAI=1,PERIODE=3; /* mois : point de commande = sécurité + CMM × DELAI ; stock maximum = sécurité + CMM × PERIODE */
+function ficheData(p){const c=(S.catalogue||[]).find(x=>x.id===p.cid)||{},m=cmm(p.id),se=secuEff(p);
+  return{no:nu(p)<9999?nu(p):'',article:c.name||p.name,forme:c.forme||p.unit||'',dosage:c.dosage||'',cmm:m,secu:se,pc:Math.ceil(se+m*DELAI),max:Math.ceil(se+m*PERIODE),
+  rows:ledger(p).map(r=>[fr(r.date),r.who||(r.op.startsWith('Ajustement')?'Ajustement / avarie':r.op),r.i||'',r.o||'',r.bal,fr(r.exp),[r.op.startsWith('Ajustement')?r.op:'',r.lot?'Lot '+r.lot:'',r.ref].filter(Boolean).join(' - ')])}}
+function makePDF(d,fs,who,gest){
+  const W=595,H=842,M=30,N=28,RH=20,cw=[58,115,45,45,45,62,165],
+    head=['Date',['Provenance','Destination','Avaries'],'Entrées','Sorties','Stock',['Date de','péremption'],'Observations'];
+  const enc=s=>String(s??'').replace(/[’‘]/g,"'").replace(/œ/g,'oe').replace(/[–—]/g,'-').replace(/[^\x20-\x7e\xa0-\xff]/g,' ').replace(/[\\()]/g,'\\$&');
+  let o='';
+  const txt=(x,y,s,z=10,b)=>o+=`BT /F${b?2:1} ${z} Tf ${x} ${H-y} Td (${enc(s)}) Tj ET\n`;
+  const line=(a,b,c,e,w=.5)=>o+=`${w} w ${a} ${H-b} m ${c} ${H-e} l S\n`;
+  const field=(x,y,label,val,end)=>{txt(x,y,label+' :',11);const s=x+label.length*5.6+14;line(s,y+2,end,y+2,.3);txt(s+3,y,val,11,1)};
+  const wrap=(s,w)=>{const n=Math.floor((w-6)/4.3),L=[''];String(s).split(' ').forEach(m=>{const i=L.length-1;if((L[i]+' '+m).trim().length<=n)L[i]=(L[i]+' '+m).trim();else L.push(m)});
+    const r=L.filter(Boolean).flatMap(t=>t.match(new RegExp('.{1,'+n+'}','g')));if(r.length>2)r[1]=r[1].slice(0,n-2)+'..';return r.slice(0,2)};
+  const pages=[],np=Math.max(1,Math.ceil(d.rows.length/N));
+  for(let k=0;k<np;k++){o='';
+    txt(M,45,'FICHE DE STOCK N° '+d.no,16,1);txt(W-M-22,45,'A3',16,1);
+    field(M,72,'Zone sanitaire',fs,W-M);
+    field(M,92,'Article',d.article,375);field(385,92,'Forme',d.forme,W-M);
+    field(M,112,'Dosage',d.dosage,300);field(310,112,'Point de commande',d.pc,W-M);
+    field(M,132,'Consommation moyenne mensuelle',d.cmm,300);
+    field(M,152,'Stock de sécurité',d.secu,300);field(310,152,'Stock maximum',d.max,W-M);
+    const T=170,HH=36,B=T+HH+N*RH;let x=M;
+    cw.forEach((w,i)=>{const h=[].concat(head[i]);h.forEach((t,j)=>txt(x+Math.max(3,(w-t.length*4.6)/2),T+HH/2+3+(j-(h.length-1)/2)*10,t,8.5,1));x+=w});
+    d.rows.slice(k*N,(k+1)*N).forEach((r,n)=>{let x=M;r.forEach((v,i)=>{const l=wrap(v,cw[i]);l.forEach((t,j)=>txt(x+3,T+HH+n*RH+(l.length>1?8.5+j*8.5:13),t,8));x+=cw[i]})});
+    line(M,T,W-M,T,1.5);line(M,T+HH,W-M,T+HH,1.5);for(let n=1;n<=N;n++)line(M,T+HH+n*RH,W-M,T+HH+n*RH);
+    x=M;[0,...cw].forEach(w=>{x+=w;line(x,T,x,B,1)});
+    txt(M,B+22,(gest?'Validé par le gestionnaire : ':'Téléchargé par : ')+who,11,1);
+    txt(M,B+38,'Fiche téléchargée le '+fr(today()),9);txt(W-M-60,B+38,'Page '+(k+1)+' / '+np,9);
+    pages.push(o)}
+  const font=n=>`<</Type/Font/Subtype/Type1/BaseFont/${n}/Encoding/WinAnsiEncoding>>`;
+  const obj=['<</Type/Catalog/Pages 2 0 R>>',`<</Type/Pages/Count ${np}/Kids[${pages.map((_,i)=>5+i*2+' 0 R').join(' ')}]>>`,font('Helvetica'),font('Helvetica-Bold')];
+  pages.forEach((c,i)=>obj.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${W} ${H}]/Resources<</Font<</F1 3 0 R/F2 4 0 R>>>>/Contents ${6+i*2} 0 R>>`,`<</Length ${c.length}>>stream\n${c}endstream`));
+  let s='%PDF-1.4\n';const off=obj.map((b,i)=>{const a=s.length;s+=`${i+1} 0 obj\n${b}\nendobj\n`;return a});
+  const xr=s.length;s+=`xref\n0 ${obj.length+1}\n0000000000 65535 f \n${off.map(a=>String(a).padStart(10,'0')+' 00000 n \n').join('')}trailer\n<</Size ${obj.length+1}/Root 1 0 R>>\nstartxref\n${xr}\n%%EOF`;
+  return Uint8Array.from(s,c=>c.charCodeAt(0)&255)}
+function pdfFiche(){const p=S.products.find(x=>x.id===FICHE);
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([makePDF(ficheData(p),'Djidja-Abomey-Agbangnizoun',S.me.name,isM())],{type:'application/pdf'}));
+  a.download='fiche-stock-'+p.name.replace(/[^\wÀ-ÿ]+/g,'-')+'-'+today()+'.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
 /* --- expression de besoin --- */
 let EXP={},expAll=true;
 function expRows(){const C=S.catalogue||[],R=[],used=new Set();
